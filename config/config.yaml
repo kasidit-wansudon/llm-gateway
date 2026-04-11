@@ -1,0 +1,8 @@
+app:
+  name: llm-gateway
+  env: development
+  port: 8080
+database:
+  host: localhost
+  port: 5432
+  name: llm-gateway_db
