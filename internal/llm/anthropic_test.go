@@ -74,6 +74,14 @@ func TestTranslateToolConversation(t *testing.T) {
 	}`)
 }
 
+func TestToolThatReturnsNothing(t *testing.T) {
+	out, err := translate(Request{Params: params(t, `{"messages":[{"role":"tool","tool_call_id":"a","content":""}]}`)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	same(t, encode(out.Messages), `[{"role":"user","content":[{"type":"tool_result","tool_use_id":"a"}]}]`) // not "content": null
+}
+
 func TestTranslateRefusesWhatItWouldGetWrong(t *testing.T) {
 	const user = `"messages":[{"role":"user","content":"x"}]`
 	for param, body := range map[string]string{
@@ -130,6 +138,17 @@ func TestAnthropicAnswer(t *testing.T) {
 	json.Unmarshal(res.Body, &out)
 	same(t, out.Choices, `[{"index":0,"finish_reason":"tool_calls","message":{"role":"assistant","content":"Let me see.",
 		"tool_calls":[{"id":"a","type":"function","function":{"name":"weather","arguments":"{\"city\":\"Bangkok\"}"}}]}}]`)
+}
+
+func TestFinishReasons(t *testing.T) {
+	for stop, want := range map[string]string{
+		"end_turn": "stop", "stop_sequence": "stop", "max_tokens": "length", "model_context_window_exceeded": "length",
+		"tool_use": "tool_calls", "refusal": "content_filter",
+	} {
+		if got := finishReason(stop); got != want {
+			t.Errorf("%s became %s, want %s", stop, got, want)
+		}
+	}
 }
 
 const anthropicStream = `event: message_start

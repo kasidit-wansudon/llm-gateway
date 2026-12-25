@@ -150,7 +150,11 @@ func translate(r Request) (*messagesRequest, error) {
 			}
 		case "tool":
 			role = "user"
-			blocks = []object{{"type": "tool_result", "tool_use_id": m.ToolCallID, "content": blocks}}
+			result := object{"type": "tool_result", "tool_use_id": m.ToolCallID}
+			if len(blocks) > 0 { // a tool may have nothing to say
+				result["content"] = blocks
+			}
+			blocks = []object{result}
 		default:
 			return nil, &InvalidError{where + ".role", fmt.Sprintf("role %q is not supported", m.Role)}
 		}
