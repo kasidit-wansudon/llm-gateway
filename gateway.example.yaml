@@ -32,12 +32,16 @@ routing:
     upstream_model: claude-sonnet-5-6
     default_max_tokens: 16000 # when the client sets no limit itself
     price: { input: 2.00, cached_input: 0.10, output: 10.00 } # December 2026
-  - model: gpt-4o-mini
+  - model: gpt-6-luna
     provider: openai
+    default_max_tokens: 16000 # it thinks before it answers, and that counts as output
+    price: { input: 0.10, cached_input: 0.01, output: 0.50 } # December 2026
   - model: text-embedding-3-small
     provider: openai
-  - model: llama-3.3-70b-versatile
+  - model: gpt-oss-120b
     provider: groq
+    upstream_model: openai/gpt-oss-120b
+    price: { input: 0.33, cached_input: 0.17, output: 0.71 } # December 2026
   - model: llama3.2
     provider: ollama
 
