@@ -1,184 +1,167 @@
 # llm-gateway
 
-OpenAI-compatible LLM reverse proxy. Manage virtual API keys per team, route to multiple providers, rate limit by token budget, and log every request with cost estimation.
+One OpenAI-compatible endpoint in front of several model providers. Teams get
+virtual keys with their own rate limits and a monthly budget in dollars; the real
+provider keys stay on the gateway, and every request is logged with its tokens
+and cost.
 
-[![Go Version](https://img.shields.io/badge/Go-1.21+-blue)](https://golang.org)
-[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
+It is a single Go binary with a SQLite file next to it.
 
-## Features
+## Try it without an account
 
-- Drop-in OpenAI-compatible API (`/v1/chat/completions`, `/v1/embeddings`)
-- Multi-provider routing: OpenAI, Anthropic, Groq, Ollama
-- Virtual API keys: issue per team/project, map to real keys
-- Rate limiting: requests/min + tokens/min per key
-- SSE streaming passthrough
-- Request/response logging with token count + cost
-- Usage dashboard and alerts
-- Response caching (exact match via go-cache-layer)
-
-## Architecture
-
-```
-Client (any OpenAI SDK)
-    ↓ POST /v1/chat/completions
-llm-gateway
-    ├── Authenticate virtual API key
-    ├── Check rate limit (RPM + TPM)
-    ├── Check response cache
-    ├── Route to provider (OpenAI / Anthropic / Groq)
-    ├── Stream response back to client
-    └── Log: key, model, tokens, cost, latency
-```
-
-## Installation
+The demo configuration uses a fake provider that repeats what you say.
 
 ```bash
-go install github.com/kasidit-wansudon/llm-gateway/cmd/gateway@latest
+git clone https://github.com/kasidit-wansudon/llm-gateway && cd llm-gateway
+go run ./cmd/gateway -config gateway.demo.yaml
 ```
 
-## Configuration
+In a second terminal, create a key for a team. It is shown this one time:
 
-```yaml
-# gateway.yaml
-server:
-  port: 4141
-
-providers:
-  openai:
-    api_key: "${OPENAI_API_KEY}"
-    base_url: "https://api.openai.com/v1"
-  anthropic:
-    api_key: "${ANTHROPIC_API_KEY}"
-  groq:
-    api_key: "${GROQ_API_KEY}"
-    base_url: "https://api.groq.com/openai/v1"
-
-routing:
-  - model: "gpt-4o"
-    provider: openai
-  - model: "gpt-4o-mini"
-    provider: openai
-  - model: "claude-3-5-sonnet"
-    provider: anthropic
-  - model: "llama-3.3-70b-versatile"
-    provider: groq
-
-cache:
-  enabled: true
-  ttl: 3600
-
-database:
-  dsn: "${GATEWAY_DB_DSN}"
+```bash
+curl -s http://127.0.0.1:4141/admin/keys \
+  -H 'Authorization: Bearer demo-admin-token' \
+  -d '{"name": "frontend-team", "allowed_models": ["demo-chat"], "monthly_budget": 0.01}'
 ```
-
-## Database Schema
-
-```sql
-CREATE TABLE virtual_keys (
-    id              INT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
-    name            VARCHAR(100) NOT NULL,
-    key_hash        VARCHAR(64)  NOT NULL UNIQUE,    -- SHA256 of actual key
-    key_prefix      VARCHAR(20)  NOT NULL,            -- e.g. 'vk-abc1...'
-    team            VARCHAR(100),
-    allowed_models  JSON,                             -- null = all models
-    rate_limit_rpm  INT          NOT NULL DEFAULT 60,
-    rate_limit_tpm  INT          NOT NULL DEFAULT 100000,
-    monthly_budget  DECIMAL(10,2),                   -- USD
-    is_active       TINYINT(1)   NOT NULL DEFAULT 1,
-    created_at      DATETIME,
-    expires_at      DATETIME
-) ENGINE=InnoDB;
-
-CREATE TABLE request_logs (
-    id              BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
-    key_id          INT UNSIGNED  NOT NULL,
-    provider        VARCHAR(50)   NOT NULL,
-    model           VARCHAR(100)  NOT NULL,
-    prompt_tokens   INT           NOT NULL DEFAULT 0,
-    completion_tokens INT         NOT NULL DEFAULT 0,
-    total_tokens    INT           NOT NULL DEFAULT 0,
-    cost_usd        DECIMAL(10,6) NOT NULL DEFAULT 0,
-    latency_ms      INT,
-    status_code     SMALLINT,
-    error           VARCHAR(500),
-    cached          TINYINT(1)    NOT NULL DEFAULT 0,
-    requested_at    DATETIME      NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    INDEX idx_key_date (key_id, requested_at),
-    INDEX idx_model (model),
-    FOREIGN KEY (key_id) REFERENCES virtual_keys(id)
-) ENGINE=InnoDB;
-
-CREATE TABLE monthly_usage (
-    id              INT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
-    key_id          INT UNSIGNED  NOT NULL,
-    year_month      CHAR(7)       NOT NULL,   -- '2026-04'
-    total_requests  INT           NOT NULL DEFAULT 0,
-    total_tokens    INT           NOT NULL DEFAULT 0,
-    total_cost_usd  DECIMAL(10,4) NOT NULL DEFAULT 0,
-    UNIQUE KEY uq_key_month (key_id, year_month)
-) ENGINE=InnoDB;
-```
-
-## HTTP API
-
-| Method | Path | Description |
-|--------|------|-------------|
-| `POST` | `/v1/chat/completions` | OpenAI-compatible chat |
-| `POST` | `/v1/embeddings` | OpenAI-compatible embeddings |
-| `GET` | `/v1/models` | List available models |
-| `GET` | `/admin/keys` | List virtual keys |
-| `POST` | `/admin/keys` | Create virtual key |
-| `DELETE` | `/admin/keys/{id}` | Revoke key |
-| `GET` | `/admin/usage` | Usage stats |
-| `GET` | `/admin/usage/{key_id}` | Per-key usage |
-| `GET` | `/health` | Health check |
-
-### Create Virtual Key
 
 ```json
-POST /admin/keys
-{
-  "name": "frontend-team",
-  "team": "frontend",
-  "allowed_models": ["gpt-4o-mini", "llama-3.3-70b-versatile"],
-  "rate_limit_rpm": 30,
-  "rate_limit_tpm": 50000,
-  "monthly_budget": 10.00
-}
-
-Response:
-{
-  "key": "vk-abc123xyz...",   // shown ONCE, store immediately
-  "id": 1,
-  "name": "frontend-team"
-}
+{"key":"vk-J6Y_5Wp...","id":1,"name":"frontend-team","key_prefix":"vk-J6Y_5W","allowed_models":["demo-chat"],"rate_limit_rpm":60,"rate_limit_tpm":100000,"monthly_budget":0.01, ...}
 ```
 
-## Project Structure
+Use it with any OpenAI client by changing the base URL:
 
-```
-llm-gateway/
-├── cmd/gateway/main.go
-├── proxy/
-│   ├── proxy.go
-│   ├── router.go
-│   └── stream.go
-├── auth/key_manager.go
-├── ratelimit/limiter.go
-├── logger/request_log.go
-├── providers/
-│   ├── openai.go
-│   ├── anthropic.go
-│   └── groq.go
-├── cache/cache.go
-└── gateway.yaml
+```python
+from openai import OpenAI
+
+client = OpenAI(base_url="http://127.0.0.1:4141/v1", api_key="vk-...")
+stream = client.chat.completions.create(
+    model="demo-chat", stream=True, max_tokens=50,
+    messages=[{"role": "user", "content": "hello there"}],
+)
+for chunk in stream:
+    print(chunk.choices[0].delta.content or "", end="", flush=True)
 ```
 
-## Related Projects
+```bash
+curl -s http://127.0.0.1:4141/admin/usage -H 'Authorization: Bearer demo-admin-token'
+```
 
-- [rag-pipeline](https://github.com/kasidit-wansudon/rag-pipeline)
-- [go-cache-layer](https://github.com/kasidit-wansudon/go-cache-layer)
-- [chatbot-engine](https://github.com/kasidit-wansudon/chatbot-engine)
+For real providers, copy `gateway.example.yaml` to `gateway.yaml` and set the
+environment variables it names. `go install
+github.com/kasidit-wansudon/llm-gateway/cmd/gateway@latest` installs the binary.
+Go 1.26 or newer is needed.
+
+## How a limit holds when requests run in parallel
+
+What an answer costs is known only when it is finished. If the gateway compared
+"spent so far" with the budget, twenty simultaneous requests would all see the
+same last cent and all pass. So each request first **reserves** the most it can
+use, which is the prompt plus `max_tokens` at the price of the route. When it ends
+it **settles** for what the provider reports, and the rest becomes free again.
+
+This has consequences you will notice:
+
+- A request without `max_tokens` gets the route's `default_max_tokens`. An answer
+  without an upper bound could not be reserved.
+- A key near its budget may be refused although a short answer would have fitted.
+  A smaller `max_tokens` helps.
+- A key with a budget cannot use a route without a `price` (403), because its
+  spending could not be counted.
+
+Requests and tokens per minute are counted over the last 60 seconds, not per
+clock minute. A 429 carries `Retry-After` with the moment there is room again.
+Budgets follow calendar months in UTC.
+
+Requests that end badly are settled like this:
+
+| What happens | What is charged |
+|---|---|
+| The provider refuses, or cannot be reached | nothing |
+| The client leaves during a stream | the stream to the provider is closed; prompt and the text so far, estimated |
+| The client leaves while waiting for a whole answer | the gateway waits for the answer and records its real usage |
+| Timeout or broken connection, not streamed | the full reservation, since the provider may bill it |
+| A stream breaks off | prompt and the text so far, estimated |
+
+Estimated lines are marked in the log and counted in `/admin/usage`.
+
+## Providers
+
+| `type` | For | What it does |
+|---|---|---|
+| `openai` | OpenAI, Groq, Ollama and other compatible servers | Passes request and answer through. Unknown parameters survive. |
+| `anthropic` | Claude models | Translates to the Messages API and back: text, images, tools, streaming, stop reasons, usage. |
+| `fake` | Trying things out | Repeats the last user message. |
+
+On an `anthropic` route, parameters without a counterpart are left out and listed
+in the `X-Gateway-Dropped-Params` response header. `temperature` and `top_p` are
+among them, because the API version used here (2026-10-21) no longer accepts
+them. Requests that would come back wrong are refused with 400 instead: `n` above
+1, `logprobs`, a JSON `response_format`, audio input.
+
+A new provider implements `llm.Provider` (two methods) in `internal/llm`.
+
+## API
+
+| | | |
+|---|---|---|
+| `POST` | `/v1/chat/completions` | with or without `stream` |
+| `POST` | `/v1/embeddings` | `openai` providers only |
+| `GET` | `/v1/models` | the models this key may use |
+| `GET` `POST` | `/admin/keys` | list, create |
+| `DELETE` | `/admin/keys/{id}` | revoke, effective at once |
+| `GET` | `/admin/usage`, `/admin/usage/{key_id}` | per key and model; `?month=2026-04` |
+| `GET` | `/health` | |
+
+`/v1` takes a virtual key, `/admin` the `admin_token` of the configuration, both
+as `Authorization: Bearer`. Fields for a new key: `name`, `team`,
+`allowed_models` (default all), `rate_limit_rpm` (60), `rate_limit_tpm`
+(100000), `monthly_budget` in USD (none), `expires_at`. A limit of 0 means
+unlimited. Errors have the shape of the OpenAI API, so its SDKs raise their usual
+exceptions.
+
+With `cache.enabled`, repeated embeddings and repeated chat requests with
+`temperature: 0` are answered from memory (`X-Gateway-Cache: hit`), free of charge
+and without streaming. Answers are never shared between keys.
+
+## Security
+
+- Virtual keys are 256 random bits; the database holds only their SHA-256.
+- Prompts and answers are not written to the database or to the log.
+- If a provider rejects the gateway's own key, the client sees a neutral 502.
+  Such messages can quote part of the key.
+- Redirects from a provider are not followed, so its key goes nowhere else.
+- There is no TLS. The gateway listens on 127.0.0.1 unless told otherwise; put a
+  reverse proxy in front of it.
+
+## Limits
+
+- **One process.** Rate limits and reservations live in memory. Two instances
+  would each allow the full limit. Spending is read from SQLite after a restart,
+  but requests that were running during a crash are missing from it.
+- **Prompt sizes are estimated** before a request, without a tokenizer. The real
+  number is charged afterwards, so a budget can be exceeded by that difference.
+- **Prices are yours to maintain**, one per route. Surcharges such as priority
+  tiers, hosted tools or higher rates for long prompts are not known to the
+  gateway.
+- The OpenAI format has no place for Claude's thinking blocks, so they are not
+  carried from one turn to the next.
+- **Tested against fakes only.** The providers were written from the public API
+  documentation and are tested with local HTTP servers that behave like it. No
+  request to a paid API has been made with this code.
+- No fallback between providers, no alerts, no web interface. The request log
+  grows until you delete old rows from `request_logs`; keep the current month, the
+  budget is computed from it.
+
+## Tests
+
+```bash
+go test -race ./...
+```
+
+They need no network and no account. Among other things they cover parallel
+requests against a nearly empty budget, clients that disconnect, streams that
+break off or fall silent, month changes, and attempts to talk the limiter down
+with negative, huge or oddly spelled parameters.
 
 ## License
 
