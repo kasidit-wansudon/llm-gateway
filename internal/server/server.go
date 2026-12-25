@@ -8,6 +8,7 @@ import (
 	"crypto/subtle"
 	"encoding/json"
 	"errors"
+	"io"
 	"log/slog"
 	"net/http"
 	"strings"
@@ -170,10 +171,18 @@ func (s *Server) authenticate(ctx context.Context, secret string) (*store.Key, e
 }
 
 func readJSON(w http.ResponseWriter, r *http.Request, into any) error {
-	conn := http.NewResponseController(w)
-	conn.SetReadDeadline(time.Now().Add(time.Minute))
-	defer conn.SetReadDeadline(time.Time{})
-	err := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxBody)).Decode(into)
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxBody))
+	dec.DisallowUnknownFields() // for keys: a misspelt "monthly_budget" must not become "no budget"
+	err := dec.Decode(into)
+	if err == nil {
+		// Read to the very end. Before that net/http does not watch the
+		// connection, and a client that leaves would go unnoticed.
+		if err = dec.Decode(new(json.RawMessage)); err == nil {
+			err = errors.New("something follows after the object")
+		} else if err == io.EOF {
+			err = nil
+		}
+	}
 	var tooLarge *http.MaxBytesError
 	if errors.As(err, &tooLarge) {
 		return &apiError{status: http.StatusRequestEntityTooLarge, kind: "invalid_request_error", code: "request_too_large", message: "the request body is larger than 20 MiB"}

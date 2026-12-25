@@ -173,10 +173,12 @@ func TestNothingBilled(t *testing.T) {
 
 func TestEstimate(t *testing.T) {
 	for want, body := range map[int]string{
-		4 + 2 + 1:                 `[{"role":"user","content":"12345678"}]`, // the role is a word too
-		4 + 1 + 6:                 `[{"role":"user","content":"สวัสดี"}]`,   // not a quarter token per letter
-		4 + 1 + 1500 + 1:          `[{"role":"user","content":[{"image_url":{"url":"data:image/png;base64,` + strings.Repeat("A", 1<<20) + `"}},{"text":"abc"}]}]`,
-		4 /* token numbers */ + 0: `[1,2,3,4]`,
+		4 + 2:            `[{"role":"user","content":"12345678"}]`, // role, user and content are 4
+		4 + 6:            `[{"role":"user","content":"สวัสดี"}]`,   // not a quarter token per letter
+		4:                `[1,2,3,4]`,                              // token numbers
+		1 + 3 + 3 + 1500: `[{"type":"image_url","image_url":{"url":"data:image/png;base64,` + strings.Repeat("A", 1<<20) + `"}}]`,
+		// A parameter that is called like an attachment, and a long name: both are text.
+		3 + 1 + 250 + 1: `{"properties":{"file":{"` + strings.Repeat("x", 1000) + `":"abc"}}}`,
 	} {
 		if got := EstimateTokens(json.RawMessage(body)); got != want {
 			t.Errorf("%.60s: %d tokens, want %d", body, got, want)

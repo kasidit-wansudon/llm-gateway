@@ -10,8 +10,9 @@ import (
 const attachmentTokens = 1500
 
 // EstimateTokens guesses the size of a prompt from its JSON. It is no tokenizer:
-// four ASCII characters or one other character per token, plus a little for
-// every message. It is used for reservations and when a provider reports nothing.
+// four ASCII characters or one other character per token. Names of fields count
+// too, because the providers show the model the whole schema of a tool. It is
+// used for reservations and when a provider reports nothing.
 func EstimateTokens(fields ...json.RawMessage) int {
 	n := 0
 	for _, raw := range fields {
@@ -34,16 +35,17 @@ func weigh(v any) (n int) {
 			n += weigh(item)
 		}
 	case map[string]any:
-		if _, isMessage := v["role"]; isMessage {
-			n += 4
-		}
 		for name, item := range v {
+			n += TextTokens(name)
 			switch name {
 			case "image_url", "input_audio", "file":
-				n += attachmentTokens
-			default:
-				n += weigh(item)
+				// Only a real content part. A tool parameter may be called "file".
+				if v["type"] == name {
+					n += attachmentTokens
+					continue
+				}
 			}
+			n += weigh(item)
 		}
 	}
 	return n

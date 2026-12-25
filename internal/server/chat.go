@@ -46,7 +46,9 @@ func (s *Server) chat(w http.ResponseWriter, r *http.Request, key *store.Key) er
 	}
 	// Providers sample; only a client that asks for temperature 0 expects the
 	// same answer twice.
-	repeatable := string(c.req.Params["temperature"]) == "0"
+	var temperature *float64 // Python clients write 0.0
+	json.Unmarshal(c.req.Params["temperature"], &temperature)
+	repeatable := temperature != nil && *temperature == 0
 	return s.complete(w, r, c, "chat", repeatable, c.route.provider.Complete)
 }
 
@@ -133,7 +135,7 @@ func (s *Server) prepare(w http.ResponseWriter, r *http.Request, key *store.Key,
 		answers = *n
 	}
 	c.req.MaxOutput, c.maxOutput = perAnswer, perAnswer*answers
-	c.promptEstimate = llm.EstimateTokens(messages, c.req.Params["tools"], c.req.Params["response_format"])
+	c.promptEstimate = llm.EstimateTokens(messages, c.req.Params["tools"], c.req.Params["functions"], c.req.Params["response_format"])
 	return c, wantsStream, nil
 }
 

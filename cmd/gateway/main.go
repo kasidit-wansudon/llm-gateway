@@ -40,12 +40,13 @@ func run(path string, log *slog.Logger) error {
 	}
 	defer st.Close()
 
-	// No WriteTimeout: a stream may last long. Reading the body and every write
-	// have deadlines of their own.
+	// No WriteTimeout: a stream may last long, so every write has a deadline of
+	// its own. ReadTimeout covers the request only, not the wait for the answer.
 	srv := &http.Server{
 		Addr:              net.JoinHostPort(cfg.Server.Host, strconv.Itoa(cfg.Server.Port)),
 		Handler:           server.New(cfg, st, log, time.Now),
 		ReadHeaderTimeout: 10 * time.Second,
+		ReadTimeout:       time.Minute,
 		IdleTimeout:       2 * time.Minute,
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)

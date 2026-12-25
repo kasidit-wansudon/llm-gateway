@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -32,6 +33,7 @@ type rig struct {
 	db    string
 	skip  atomic.Int64 // added to the clock
 
+	handler http.Handler
 	restart func() // a new gateway on the same database
 }
 
@@ -41,12 +43,15 @@ func newRig(t *testing.T, provider http.HandlerFunc) *rig {
 	t.Cleanup(upstream.Close)
 	cfg, err := config.Parse(fmt.Appendf(nil, `
 server: { admin_token: %s }
-providers: { up: { type: openai, base_url: %q, api_key: sk-real, timeout: 5s } }
+providers:
+  up: { type: openai, base_url: %q, api_key: sk-real, timeout: 5s }
+  hasty: { type: openai, base_url: %q, timeout: 100ms }
 routing:
   - { model: chat, provider: up, upstream_model: chat-2026, default_max_tokens: 100, price: { input: 1, output: 10 } }
   - { model: unpriced, provider: up }
+  - { model: hasty, provider: hasty, default_max_tokens: 100, price: { input: 1, output: 10 } }
 cache: { enabled: true, ttl: 60 }
-`, adminToken, upstream.URL), os.LookupEnv)
+`, adminToken, upstream.URL, upstream.URL), os.LookupEnv)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -57,7 +62,8 @@ cache: { enabled: true, ttl: 60 }
 	t.Cleanup(func() { r.store.Close() })
 	now := func() time.Time { return time.Now().Add(time.Duration(r.skip.Load())) }
 	r.restart = func() {
-		gateway := httptest.NewServer(New(cfg, r.store, slog.New(slog.DiscardHandler), now))
+		r.handler = New(cfg, r.store, slog.New(slog.DiscardHandler), now)
+		gateway := httptest.NewServer(r.handler)
 		t.Cleanup(gateway.Close)
 		r.url = gateway.URL
 	}
@@ -185,6 +191,8 @@ func TestWhoMayDoWhat(t *testing.T) {
 	try("budget without a price", "POST", "/v1/chat/completions", r.key(`{"name":"c","monthly_budget":1}`),
 		strings.Replace(question, "chat", "unpriced", 1), 403)
 	try("a typo in a model name", "POST", "/admin/keys", adminToken, `{"name":"d","allowed_models":["chta"]}`, 400)
+	try("a typo that would lift the budget", "POST", "/admin/keys", adminToken, `{"name":"d","monthly_buget":1}`, 400)
+	try("two objects in one body", "POST", "/v1/chat/completions", r.key(`{"name":"e"}`), question+question, 400)
 }
 
 func TestParallelRequestsStayWithinBudget(t *testing.T) {
@@ -349,6 +357,49 @@ func TestClientLeavesAStream(t *testing.T) {
 	}
 }
 
+// A model may think for long before its first word. Nothing is written in that
+// time, so only the connection itself shows that the client is gone. The body is
+// sent in chunks, whose end does not come together with the last byte of JSON.
+func TestClientLeavesBeforeTheFirstWord(t *testing.T) {
+	asked, stopped := make(chan bool), make(chan bool, 1)
+	r := newRig(t, func(_ http.ResponseWriter, req *http.Request) {
+		io.Copy(io.Discard, req.Body)
+		asked <- true
+		<-req.Context().Done()
+		stopped <- true
+	})
+	conn, err := net.Dial("tcp", strings.TrimPrefix(r.url, "http://"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	fmt.Fprintf(conn, "POST /v1/chat/completions HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer %s\r\nTransfer-Encoding: chunked\r\n\r\n%x\r\n%s\r\n",
+		r.key(`{"name":"a"}`), len(streamed), streamed)
+	time.Sleep(20 * time.Millisecond)
+	io.WriteString(conn, "0\r\n\r\n")
+	<-asked
+	conn.Close()
+	select {
+	case <-stopped:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the provider goes on thinking for nobody")
+	}
+}
+
+func TestReadTimeoutDoesNotCutOffASlowAnswer(t *testing.T) {
+	r := newRig(t, func(w http.ResponseWriter, _ *http.Request) {
+		time.Sleep(600 * time.Millisecond)
+		sse(w, word, finalUsage, "[DONE]")
+	})
+	srv := httptest.NewUnstartedServer(r.handler)
+	srv.Config.ReadTimeout = 300 * time.Millisecond // as in cmd/gateway, only shorter
+	srv.Start()
+	defer srv.Close()
+	r.url = srv.URL
+	if status, _, text := r.call("POST", "/v1/chat/completions", r.key(`{"name":"a"}`), streamed); status != 200 || !strings.Contains(text, "[DONE]") {
+		t.Errorf("%d %s", status, text)
+	}
+}
+
 func TestClientLeavesAnAnswer(t *testing.T) {
 	asked, goOn := make(chan bool), make(chan bool)
 	r := newRig(t, func(w http.ResponseWriter, req *http.Request) {
@@ -401,6 +452,29 @@ func TestStreamRefusedAtOnceIsAnOrdinaryError(t *testing.T) {
 	if status != 429 || h.Get("Retry-After") != "7" || code(text) != "provider_rate_limit" {
 		t.Errorf("%d %v %s", status, h, text)
 	}
+	if u := r.usage(); u.Cost != 0 || u.PromptTokens != 0 || u.Errors != 1 {
+		t.Errorf("a refused stream was charged: %+v", u)
+	}
+}
+
+// After a timeout or a broken connection nobody knows what the provider bills.
+func TestUnknownOutcomeCostsTheWholeReservation(t *testing.T) {
+	for model, c := range map[string]struct {
+		provider http.HandlerFunc
+		status   int
+	}{
+		"hasty": {func(_ http.ResponseWriter, req *http.Request) { io.Copy(io.Discard, req.Body); <-req.Context().Done() }, 504},
+		"chat":  {func(http.ResponseWriter, *http.Request) { panic(http.ErrAbortHandler) }, 502},
+	} {
+		r := newRig(t, c.provider)
+		status, _, text := r.call("POST", "/v1/chat/completions", r.key(`{"name":"a"}`), strings.Replace(question, "chat", model, 1))
+		if status != c.status {
+			t.Errorf("%s: %d %s", model, status, text)
+		}
+		if u := r.usage(); u.PromptTokens == 0 || u.CompletionTokens != 100 || u.Estimated != 1 || u.Cost < 1_000_000 {
+			t.Errorf("%s: usage %+v", model, u)
+		}
+	}
 }
 
 func TestCacheAnswersOnlyTheSameQuestionOfTheSameKey(t *testing.T) {
@@ -421,16 +495,22 @@ func TestCacheAnswersOnlyTheSameQuestionOfTheSameKey(t *testing.T) {
 	ask(a, ` { "temperature": 0, "messages": [{"role":"user", "content":"hi"}], "model":"chat"}`, 1) // same, written differently
 	ask(b, cold, 2)                                                                                  // must not learn that a has asked this
 	ask(a, strings.Replace(cold, `"temperature":0`, `"temperature":0,"seed":1`, 1), 3)
-	ask(a, question, 4) // without temperature 0 the client expects a fresh answer
-	ask(a, question, 5)
+	python := strings.Replace(cold, `"temperature":0`, `"temperature":0.0`, 1)
+	ask(b, python, 4)
+	ask(b, python, 4)
+	ask(a, question, 5) // without temperature 0 the client expects a fresh answer
+	ask(a, question, 6)
 	r.skip.Store(int64(61 * time.Second))
-	ask(a, cold, 6)
+	ask(a, cold, 7)
 	if rows, _ := r.store.UsageBetween(t.Context(), 1, time.Time{}, time.Now().Add(time.Hour)); rows[0].CacheHits != 1 || rows[0].Cost != 5*510_000 {
 		t.Errorf("usage %+v", rows)
 	}
 }
 
 func TestCacheForgetsTheOldestFirst(t *testing.T) {
+	if newCacheKey(1, "chat", nil) == newCacheKey(1, "embeddings", nil) {
+		t.Error("two endpoints share an answer")
+	}
 	c := newCache(2, time.Hour, time.Now)
 	c.put(cacheKey{1}, []byte("1"))
 	c.put(cacheKey{2}, []byte("2"))
