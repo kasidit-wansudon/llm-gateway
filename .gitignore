@@ -1,10 +1,10 @@
-# Go binaries
 /bin/
-*.exe
+/gateway
 *.test
 *.out
-# Env
+*.db
+*.db-shm
+*.db-wal
 .env
-config/local.yaml
-# Vendor
-/vendor/
+gateway.local.yaml
+!go.sum
