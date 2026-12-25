@@ -69,8 +69,9 @@ This has consequences you will notice:
   spending could not be counted.
 
 Requests and tokens per minute are counted over the last 60 seconds, not per
-clock minute. A 429 carries `Retry-After` with the moment there is room again.
-Budgets follow calendar months in UTC.
+clock minute. Their 429 carries `Retry-After` with the seconds until there is room
+again. Budgets follow calendar months in UTC; a used-up budget is a 429 with the
+code `insufficient_quota` and without `Retry-After`.
 
 Requests that end badly are settled like this:
 
@@ -82,7 +83,9 @@ Requests that end badly are settled like this:
 | Timeout or broken connection, not streamed | the full reservation, since the provider may bill it |
 | A stream breaks off | prompt and the text so far, estimated |
 
-Estimated lines are marked in the log and counted in `/admin/usage`.
+Estimated lines are marked in the log and counted in `/admin/usage`. An estimate
+sees only text that was sent: what a model thought silently before a stream ended
+early is missing from it.
 
 ## Providers
 
@@ -117,8 +120,9 @@ A new provider implements `llm.Provider` (two methods) in `internal/llm`.
 `/v1` takes a virtual key, `/admin` the `admin_token` of the configuration, both
 as `Authorization: Bearer`. Fields for a new key: `name`, `team`,
 `allowed_models` (default all), `rate_limit_rpm` (60), `rate_limit_tpm`
-(100000), `monthly_budget` in USD (none), `expires_at`. A limit of 0 means
-unlimited. Errors have the shape of the OpenAI API, so its SDKs raise their usual
+(100000), `monthly_budget` in USD (none), `expires_at`. A rate limit of 0 means
+unlimited, a budget of 0 allows only what is free. Fields the gateway does not know
+are refused, so a typo cannot leave a key without its budget. Errors have the shape of the OpenAI API, so its SDKs raise their usual
 exceptions.
 
 With `cache.enabled`, repeated embeddings and repeated chat requests with
@@ -139,9 +143,11 @@ and without streaming. Answers are never shared between keys.
 
 - **One process.** Rate limits and reservations live in memory. Two instances
   would each allow the full limit. Spending is read from SQLite after a restart,
-  but requests that were running during a crash are missing from it.
-- **Prompt sizes are estimated** before a request, without a tokenizer. The real
-  number is charged afterwards, so a budget can be exceeded by that difference.
+  but requests cut off by a crash, or by a stop that takes longer than 30 seconds,
+  are missing from it.
+- **Prompt sizes are estimated** before a request, without a tokenizer, and every
+  picture, sound or file as 1500 tokens. The real number is charged afterwards, so a
+  budget can be exceeded by that difference, by a long PDF for example.
 - **Prices are yours to maintain**, one per route. Surcharges such as priority
   tiers, hosted tools or higher rates for long prompts are not known to the
   gateway.
