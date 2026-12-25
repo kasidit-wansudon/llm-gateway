@@ -1,0 +1,47 @@
+server:
+  host: 127.0.0.1 # there is no TLS here; put a reverse proxy in front
+  port: 4141
+  admin_token: "${GATEWAY_ADMIN_TOKEN}"
+
+database:
+  path: gateway.db
+
+providers:
+  openai:
+    type: openai
+    api_key: "${OPENAI_API_KEY}"
+  groq:
+    type: openai
+    api_key: "${GROQ_API_KEY}"
+    base_url: https://api.groq.com/openai/v1
+  ollama:
+    type: openai
+    base_url: http://127.0.0.1:11434/v1
+    max_tokens_param: max_tokens
+  anthropic:
+    type: anthropic
+    api_key: "${ANTHROPIC_API_KEY}"
+    timeout: 10m             # answers that are not streamed
+    stream_idle_timeout: 5m  # silence within a stream
+
+# price is USD per one million tokens and is yours to maintain: copy it from the
+# provider's price page. Keys with a budget can only use routes with a price.
+routing:
+  - model: claude-sonnet # the name clients send
+    provider: anthropic
+    upstream_model: claude-sonnet-5-6
+    default_max_tokens: 16000 # when the client sets no limit itself
+    price: { input: 2.00, cached_input: 0.10, output: 10.00 } # December 2026
+  - model: gpt-4o-mini
+    provider: openai
+  - model: text-embedding-3-small
+    provider: openai
+  - model: llama-3.3-70b-versatile
+    provider: groq
+  - model: llama3.2
+    provider: ollama
+
+cache:
+  enabled: true
+  ttl: 3600 # seconds
+  entries: 1000

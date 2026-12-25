@@ -1,0 +1,17 @@
+# Runs without any account: the fake provider repeats what you say.
+server:
+  port: 4141
+  admin_token: demo-admin-token
+database:
+  path: demo.db
+providers:
+  demo:
+    type: fake
+routing:
+  - model: demo-chat
+    provider: demo
+    default_max_tokens: 200
+    price: { input: 1.00, output: 5.00 } # invented, to see a cost
+cache:
+  enabled: true
+  ttl: 300
