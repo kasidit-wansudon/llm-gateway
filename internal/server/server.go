@@ -105,6 +105,8 @@ func (e *apiError) body() map[string]any {
 }
 
 func reply(w http.ResponseWriter, status int, body any) {
+	// net/http clears it again before the next request on the connection.
+	http.NewResponseController(w).SetWriteDeadline(time.Now().Add(time.Minute))
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
 	json.NewEncoder(w).Encode(body)
