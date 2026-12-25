@@ -96,7 +96,9 @@ On an `anthropic` route, parameters without a counterpart are left out and liste
 in the `X-Gateway-Dropped-Params` response header. `temperature` and `top_p` are
 among them, because the API version used here (2026-10-21) no longer accepts
 them. Requests that would come back wrong are refused with 400 instead: `n` above
-1, `logprobs`, a JSON `response_format`, audio input.
+1, `logprobs`, a JSON `response_format`, audio input. `strict` inside a function is
+ignored. `tool_choice` is passed on, but current Claude models themselves refuse
+to be forced to use a tool (`required` or a named function).
 
 A new provider implements `llm.Provider` (two methods) in `internal/llm`.
 
